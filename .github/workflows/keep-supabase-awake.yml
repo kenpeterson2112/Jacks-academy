@@ -1,14 +1,17 @@
 name: Keep Supabase awake
 
-# The free Supabase plan pauses a project after about a week with no activity.
-# This sends one harmless request every 3 days so the app's database never
-# counts as idle. It reads and changes no data: player_home is called with a
-# made-up session token, and the database answers NOT_LOGGED_IN.
-# If the run goes red, the database did not answer (most likely it is paused).
+# The free Supabase plan puts an idle project to sleep. Pings every 3 days were
+# not enough from late November 2026 (it went to sleep between pings), so this
+# now runs every day and retries for a few minutes, which also wakes a project
+# that has just gone to sleep.
+# The request reads and changes no data: player_login with a name longer than
+# any real player name can be (40 characters), so it never matches anyone and
+# the database answers BAD_LOGIN. A missing name writes nothing (no lockout).
+# If the run goes red, the database did not answer after all the retries.
 
 on:
   schedule:
-    - cron: "17 9 */3 * *"
+    - cron: "17 9 * * *"
   workflow_dispatch:
   pull_request:
     paths: [.github/workflows/keep-supabase-awake.yml]
@@ -26,8 +29,13 @@ jobs:
           SUPABASE_URL: https://ieivgzhdgjizwabdlixs.supabase.co
           SUPABASE_KEY: sb_publishable_heTKat-H4MX-1uTABW3R4A_hBqyQ7e5
         run: |
-          body=$(curl -sS --max-time 30 -X POST "$SUPABASE_URL/rest/v1/rpc/player_home" \
-            -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" \
-            -d '{"p_token":"00000000-0000-0000-0000-000000000000"}')
-          echo "$body"
-          echo "$body" | grep -q NOT_LOGGED_IN
+          for try in 1 2 3 4 5; do
+            body=$(curl -sS --max-time 30 -X POST "$SUPABASE_URL/rest/v1/rpc/player_login" \
+              -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" \
+              -d '{"p_name":"keep-awake-ping-not-a-real-player-name-xyz","p_pin":"0000"}' 2>&1 || true)
+            if echo "$body" | grep -q BAD_LOGIN; then echo "Try $try: database answered."; exit 0; fi
+            echo "Try $try: no answer yet:"; echo "$body" | head -c 300; echo
+            sleep 60
+          done
+          echo "The database did not answer. It may be paused: restore it in the Supabase dashboard."
+          exit 1
